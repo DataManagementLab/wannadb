@@ -1,22 +1,23 @@
 import abc
 import logging
+import json
+import os
 import random
 import time
-from typing import Any, Dict, List, Tuple, Counter, Optional
+from typing import Any, Dict, List, Callable, Tuple, Counter
 
 import numpy as np
 
 from wannadb.configuration import BasePipelineElement, register_configurable_element, Pipeline
 from wannadb.data.data import Document, DocumentBase, InformationNugget
 from wannadb.data.signals import CachedContextSentenceSignal, CachedDistanceSignal, \
-    SentenceStartCharsSignal, CurrentMatchIndexSignal, LabelSignal, ExtractorNameSignal, CurrentThresholdSignal
+    SentenceStartCharsSignal, CurrentMatchIndexSignal, LabelSignal, ExtractorNameSignal
 from wannadb.interaction import BaseInteractionCallback
 from wannadb.matching.custom_match_extraction import BaseCustomMatchExtractor
 from wannadb.matching.distance import BaseDistance
-from wannadb.change_captor import NewlyAddedNuggetContext, NuggetUpdatesContext, BestMatchUpdate, ThresholdPositionUpdate
 from wannadb.statistics import Statistics
 from wannadb.status import BaseStatusCallback
-from wannadb_ui.common import AddedReason, ThresholdPosition
+from wannadb.event_logger import BaseEventLogger, EmptyEventLogger
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ class RankingBasedMatcher(BaseMatcher):
             num_bad_docs: int = 5,
             num_recent_docs: int = 5,
             store_best_guesses: bool = False,
+            event_logger: BaseEventLogger = EmptyEventLogger()
     ) -> None:
         """
         Initialize the RankingBasedMatcher.
@@ -100,6 +102,7 @@ class RankingBasedMatcher(BaseMatcher):
         self.num_bad_docs = num_bad_docs
         self.num_recent_docs = num_recent_docs
         self.store_best_guesses = store_best_guesses
+        self._event_logger = event_logger
 
         # add signals required by the distance function to the signals required by the matcher
         self._add_required_signal_identifiers(self._distance.required_signal_identifiers)
@@ -132,9 +135,7 @@ class RankingBasedMatcher(BaseMatcher):
 
             logger.info(f"Matching attribute '{attribute.name}'.")
             start_matching: float = time.time()
-            self._max_distance = self._default_max_distance  # Current threshold
-            self._old_max_distance = -1  # Previous threshold
-            attribute[CurrentThresholdSignal] = CurrentThresholdSignal(self._max_distance)
+            self._max_distance = self._default_max_distance
             statistics[attribute.name]["max_distances"] = [self._max_distance]
             statistics[attribute.name]["feedback_durations"] = []
             if self.store_best_guesses:
@@ -181,13 +182,8 @@ class RankingBasedMatcher(BaseMatcher):
             # iterative user interactions
             logger.info("Execute interactive matching.")
             tik: float = time.time()
-            self._old_feedback_nuggets: List[InformationNugget] = []  # All nuggets displayed in the previous feedback round
-            self._new_nugget_contexts: List[NewlyAddedNuggetContext] = []  # All nuggets newly displayed in the current feedback round
             num_feedback: int = 0
             continue_matching: bool = True
-            new_best_matches: Counter[str] = Counter[str]()  # New best matches due the user's latest feedback
-            new_to_old_match: Dict[str, str] = {}  # All new best matches mapped to the corresponding previous best match of the same document
-            old_distances: Dict[InformationNugget, float] = {}  # Values of CachedDistanceSignal for all nuggets in previous feedback round
             while continue_matching and num_feedback < self._max_num_feedback and remaining_documents != []:
                 # sort remaining documents by distance
                 _sort_remaining_documents()
@@ -241,34 +237,19 @@ class RankingBasedMatcher(BaseMatcher):
                     # Add additional documents (most uncertain)...
                     if self.num_bad_docs > 0 and num_nuggets_above > 0:
                         k = min(self.num_bad_docs, num_nuggets_above)
-                        new_docs = random.sample(remaining_documents[:num_nuggets_above], k=k)
-                        selected_documents.extend(new_docs)
+                        selected_documents.extend(random.choices(remaining_documents[:num_nuggets_above], k=k))
                         num_nuggets_above -= k
-                        # Mark best matches of newly added docs as newly added nuggets if they weren't present in previous feedback round
-                        self._update_new_nugget_contexts(new_docs, AddedReason.MOST_UNCERTAIN, old_distances)
                     # ...  and those that recently got interesting additional extractions to the list
                     if self.num_recent_docs > 0 and len(docs_with_added_nuggets) > 0:
                         # Create a list up to double the size wanted and then sample from that instead of only taking the same most promising documents potentially over and over again
-                        pending_documents = set(remaining_documents)
-                        selected_docs_with_added_nuggets = [
-                            d for d, _ in docs_with_added_nuggets.most_common() if d in pending_documents
-                        ][:self.num_recent_docs * 2]
+                        selected_docs_with_added_nuggets = [d for d, _ in docs_with_added_nuggets.most_common(self.num_recent_docs * 2)] #random.choices(list(docs_with_added_nuggets), k=k)
                         if len(selected_docs_with_added_nuggets) > self.num_recent_docs:
-                            selected_docs_with_added_nuggets = random.sample(selected_docs_with_added_nuggets, k=self.num_recent_docs)
+                            selected_docs_with_added_nuggets = random.choices(selected_docs_with_added_nuggets, k=self.num_recent_docs)
                         selected_documents.extend(selected_docs_with_added_nuggets)
-                        # Mark best matches of newly added docs as newly added nuggets if they weren't present in previous feedback round
-                        self._update_new_nugget_contexts(selected_docs_with_added_nuggets,
-                                                         AddedReason.INTERESTING_ADDITIONAL_EXTRACTION,
-                                                         old_distances)
                     selected_docs_with_added_nuggets = set(selected_docs_with_added_nuggets)
 
                     # Now fill the list with documents at threshold
-                    docs_at_threshold_to_add = [doc for doc in remaining_documents[higher_left:lower_right] if
-                                                doc not in selected_docs_with_added_nuggets]
-                    selected_documents.extend(docs_at_threshold_to_add)
-                    selected_documents = list(dict.fromkeys(selected_documents))
-                    # Mark best matches of selected docs as newly added if they weren't present in previous feedback round
-                    self._update_new_nugget_contexts(docs_at_threshold_to_add, AddedReason.AT_THRESHOLD, old_distances)
+                    selected_documents.extend(doc for doc in remaining_documents[higher_left:lower_right] if doc not in selected_docs_with_added_nuggets)
 
                     # Sort to unify the order across the different three sources
                     selected_documents.sort(key=lambda x: x.nuggets[x[CurrentMatchIndexSignal]][CachedDistanceSignal], reverse=True)
@@ -284,52 +265,22 @@ class RankingBasedMatcher(BaseMatcher):
                             doc.nuggets[doc[CurrentMatchIndexSignal]] for doc in selected_documents)
                     )
                 )
-                all_guessed_nugget_matches = tuple(
-                    doc.nuggets[doc[CurrentMatchIndexSignal]] for doc in document_base.documents if doc.nuggets
-                )
                 num_feedback += 1
                 statistics[attribute.name]["num_feedback"] += 1
-
                 t0 = time.time()
-
-                # Build all `BestMatchUpdate` instances based on `new_best_matches` dict
-                best_match_updates = [BestMatchUpdate(new_to_old_match[new_best_match],
-                                                      new_best_match,
-                                                      new_best_matches[new_best_match])
-                                      for new_best_match in new_best_matches.keys()]
-                # Build all `ThresholdPositionUpdate` instances based on old and new distances of all nuggets and the current and previous threshold
-                threshold_position_updates = self._compute_threshold_position_updates(document_base, old_distances)
-                # Gather all update types in `NuggetUpdatesContext` instance which is passed to UI
-                nugget_updates_context = NuggetUpdatesContext(newly_added_nugget_contexts=self._new_nugget_contexts,
-                                                              best_match_updates=best_match_updates,
-                                                              threshold_position_updates=threshold_position_updates)
-
                 feedback_result: Dict[str, Any] = interaction_callback(
                     self.identifier,
                     {
                         "max-distance": self._max_distance,
-                        "max-distance-change": self._max_distance - self._old_max_distance if self._old_max_distance != -1 else 0,
                         "nuggets": feedback_nuggets,
-                        "nugget-updates-context": nugget_updates_context,
-                        "all-guessed-nugget-matches": all_guessed_nugget_matches,
                         "attribute": attribute,
                         "num-feedback": num_feedback,
                         "num-nuggets-above": num_nuggets_above,
-                        "num-nuggets-below": num_nuggets_below,
-                        "sampling-mode": self._sampling_mode
+                        "num-nuggets-below": num_nuggets_below
                     }
                 )
                 t1 = time.time()
                 statistics[attribute.name]["feedback_durations"].append(t1 - t0)
-
-                # Reinit all variables providing information related to previous feedback round
-                self._old_max_distance = self._max_distance
-                self._old_feedback_nuggets = feedback_nuggets
-                old_distances = {nugget: nugget[CachedDistanceSignal] for nugget in document_base.nuggets}
-                # Reset all variables providing information related to current feedback round
-                self._new_nugget_contexts.clear()
-                new_best_matches.clear()
-                new_to_old_match.clear()
 
                 if feedback_result["message"] == "stop-interactive-matching":
                     statistics[attribute.name]["stopped_matching_by_hand"] = True
@@ -337,6 +288,15 @@ class RankingBasedMatcher(BaseMatcher):
                 elif feedback_result["message"] == "no-match-in-document":
                     statistics[attribute.name]["num_no_match_in_document"] += 1
                     d = feedback_result["nugget"].document
+                    self._event_logger(
+                        action="no-match-in-document",
+                        document_base=document_base,
+                        attribute=attribute,
+                        document=d,
+                        nugget=feedback_result["nugget"],
+                        max_distance=self._max_distance,
+                        not_a_match=feedback_result["not-a-match"]
+                    )
                     if d in remaining_documents:
                         remaining_documents.remove(d)
                     else:
@@ -363,9 +323,7 @@ class RankingBasedMatcher(BaseMatcher):
                                     if feedback_nuggets_old_cached_distances[ix] < self._max_distance:
                                         min_dist = min(min_dist, feedback_nuggets[ix][CachedDistanceSignal])
                                 if min_dist < self._max_distance:
-                                    self._old_max_distance = self._max_distance
                                     self._max_distance = min_dist
-                                    attribute[CurrentThresholdSignal] = CurrentThresholdSignal(min_dist)
                                     statistics[attribute.name]["max_distances"].append(min_dist)
                                     logger.info(f"NO MATCH IN DOCUMENT: Decreased the maximum distance to "
                                                 f"{self._max_distance}.")
@@ -412,9 +370,16 @@ class RankingBasedMatcher(BaseMatcher):
                     feedback_result["document"].nuggets.append(confirmed_nugget)
                     feedback_result["document"].attribute_mappings[attribute.name] = [confirmed_nugget]
                     remaining_documents.remove(feedback_result["document"])
-
-                    # add this nugget as a confirmed match to the corresponding attribute
-                    attribute.confirmed_matches.append(confirmed_nugget)
+                    
+                    self._event_logger(
+                        action="custom-match",
+                        document_base=document_base,
+                        attribute=attribute,
+                        document=feedback_result["document"],
+                        nugget=confirmed_nugget,
+                        max_distance=self._max_distance,
+                        not_a_match=feedback_result["not-a-match"]
+                    )
 
                     # update the distances for the other documents
                     for document in remaining_documents:
@@ -426,18 +391,10 @@ class RankingBasedMatcher(BaseMatcher):
                         for nugget, new_distance in zip(document.nuggets, new_distances):
                             if distances_based_on_label or new_distance < nugget[CachedDistanceSignal]:
                                 nugget[CachedDistanceSignal] = new_distance
-
-                        previous_best_match: InformationNugget = document.nuggets[document[CurrentMatchIndexSignal]] # Save previous best match
                         for ix, nugget in enumerate(document.nuggets):
                             current_guess: InformationNugget = document.nuggets[document[CurrentMatchIndexSignal]]
                             if nugget[CachedDistanceSignal] < current_guess[CachedDistanceSignal]:
                                 document[CurrentMatchIndexSignal] = ix
-                        new_best_match: InformationNugget = document.nuggets[document[CurrentMatchIndexSignal]]
-                        # If there's new best match, save it and add mapping to previous best match for later use
-                        if previous_best_match != new_best_match:
-                            new_best_matches.update([new_best_match.text])
-                            new_to_old_match[new_best_match.text] = previous_best_match.text
-
                     distances_based_on_label = False
 
                     # Find more nuggets that are similar to this match
@@ -489,86 +446,82 @@ class RankingBasedMatcher(BaseMatcher):
                                 nugget.document[CurrentMatchIndexSignal] = nugget.document.nuggets.index(nugget)
                                 docs_with_added_nuggets[nugget.document] = distance_difference
                                 logger.info(f"Found nugget better than current best guess for document {nugget.document.name} with distance difference {distance_difference}.")
-                            old_distances[nugget] = nugget[CachedDistanceSignal]
 
-                    old_distances[confirmed_nugget] = confirmed_nugget[CachedDistanceSignal]
+                elif feedback_result["message"] == "is-match":
+                    statistics[attribute.name]["num_confirmed_match"] += 1
+                    feedback_result["nugget"].document.attribute_mappings[attribute.name] = [feedback_result["nugget"]]
+                    doc = feedback_result["nugget"].document
+                    self._event_logger(
+                        action="is-match",
+                        document_base=document_base,
+                        attribute=attribute,
+                        document=doc,
+                        nugget=feedback_result["nugget"],
+                        max_distance=self._max_distance,
+                        not_a_match=feedback_result["not-a-match"]
+                    )
+                    try:
+                        for d in remaining_documents:
+                            if d.name == doc.name:
+                                remaining_documents.remove(d)
+                                break
+                        #remaining_documents.remove(doc)
+                    except ValueError:
+                        logger.warning(f"Trying to remove document {doc.name} from remaining documents, but it was already removed before. {len(remaining_documents)} remaining documents: {', '.join(d.name for d in remaining_documents)}.")
+                    if doc in docs_with_added_nuggets:
+                        docs_with_added_nuggets.pop(doc)
 
-                elif feedback_result["message"] in ("is-match", "multi-match"):
-                    is_batch = feedback_result["message"] == "multi-match"
-                    requested_nuggets = (feedback_result.get("nuggets", []) if is_batch
-                                         else [feedback_result["nugget"]])
-                    pending_documents = {id(document) for document in remaining_documents}
-                    displayed_nuggets = {id(nugget) for nugget in feedback_nuggets}
-                    confirmed_nuggets = []
-                    confirmed_documents = set()
-                    for nugget in requested_nuggets:
-                        if (id(nugget.document) not in pending_documents
-                                or not any(candidate is nugget for candidate in nugget.document.nuggets)
-                                or (is_batch and id(nugget) not in displayed_nuggets)):
-                            logger.warning("Ignoring confirmation containing a stale or unavailable nugget.")
-                            confirmed_nuggets = []
-                            break
-                        if id(nugget.document) not in confirmed_documents:
-                            confirmed_nuggets.append(nugget)
-                            confirmed_documents.add(id(nugget.document))
-
-                    if not confirmed_nuggets:
-                        # Empty or stale feedback must not discard label-based distances.
-                        continue
-
-                    statistics[attribute.name]["num_confirmed_match"] += len(confirmed_nuggets)
-                    for nugget in confirmed_nuggets:
-                        nugget.document.attribute_mappings[attribute.name] = [nugget]
-                        nugget.document[CurrentMatchIndexSignal] = next(
-                            ix for ix, candidate in enumerate(nugget.document.nuggets) if candidate is nugget
-                        )
-                        docs_with_added_nuggets.pop(nugget.document, None)
-                        attribute.confirmed_matches.append(nugget)
-                    remaining_documents = [
-                        document for document in remaining_documents if id(document) not in confirmed_documents
-                    ]
-
-                    # Each remaining candidate learns from every confirmed example.
-                    # Taking the nearest example also makes batch order irrelevant.
+                    # update the distances for the other documents
                     for document in remaining_documents:
-                        new_distances = self._distance.compute_distances(
-                            confirmed_nuggets, document.nuggets, statistics["distance"]
-                        ).min(axis=0)
+                        new_distances: np.ndarray = self._distance.compute_distances(
+                            [feedback_result["nugget"]],
+                            document.nuggets,
+                            statistics["distance"]
+                        )[0]
                         for nugget, new_distance in zip(document.nuggets, new_distances):
                             if distances_based_on_label or new_distance < nugget[CachedDistanceSignal]:
                                 nugget[CachedDistanceSignal] = new_distance
-
-                        previous_best_match = document.nuggets[document[CurrentMatchIndexSignal]]
-                        document[CurrentMatchIndexSignal] = min(
-                            range(len(document.nuggets)),
-                            key=lambda ix: document.nuggets[ix][CachedDistanceSignal],
-                        )
-                        new_best_match = document.nuggets[document[CurrentMatchIndexSignal]]
-                        if previous_best_match is not new_best_match:
-                            new_best_matches.update([new_best_match.text])
-                            new_to_old_match[new_best_match.text] = previous_best_match.text
+                        for ix, nugget in enumerate(document.nuggets):
+                            current_guess: InformationNugget = document.nuggets[document[CurrentMatchIndexSignal]]
+                            if nugget[CachedDistanceSignal] < current_guess[CachedDistanceSignal]:
+                                document[CurrentMatchIndexSignal] = ix
                     distances_based_on_label = False
 
-                    if self._adjust_threshold and (is_batch or feedback_result.get("not-a-match") is None):
-                        ranked_indices = {id(nugget): ix for ix, nugget in enumerate(feedback_nuggets)}
-                        # Follow ranked-list order, independent of payload ordering.
-                        for confirmed_nugget in sorted(
-                                confirmed_nuggets, key=lambda nugget: ranked_indices.get(id(nugget), -1)):
-                            nugget_ix = ranked_indices.get(id(confirmed_nugget))
-                            if nugget_ix is None or confirmed_nugget[CachedDistanceSignal] <= self._max_distance:
-                                continue
-                            max_dist = max((
-                                nugget[CachedDistanceSignal]
-                                for nugget, old_distance in zip(
-                                    feedback_nuggets[nugget_ix + 1:],
-                                    feedback_nuggets_old_cached_distances[nugget_ix + 1:],
-                                ) if old_distance > self._max_distance
-                            ), default=0)
-                            if max_dist > self._max_distance:
-                                self._max_distance = max_dist
-                                attribute[CurrentThresholdSignal] = CurrentThresholdSignal(max_dist)
-                                statistics[attribute.name]["max_distances"].append(max_dist)
-                                logger.info(f"CONFIRMED MATCHES: Increased the maximum distance to {max_dist}.")
+                    if self._adjust_threshold:
+                        # threshold adjustment: if the confirmed nugget's distance is larger than the threshold, update
+                        # the threshold to the maximum cached distance of all nuggets that are below in the ranked list,
+                        # but were above the threshold before
+                        if feedback_result["not-a-match"] is None:  # nugget from original list confirmed
+                            if feedback_result["nugget"][CachedDistanceSignal] > self._max_distance:
+                                nugget_ix = -1
+                                for ix, nugget in enumerate(feedback_nuggets):
+                                    if nugget is feedback_result["nugget"]:
+                                        nugget_ix = ix
+                                        break
+                                assert nugget_ix != -1, f"Feedback nugget {repr(feedback_result['nugget'])} not found in feedback nuggets: {[repr(n) for n in feedback_nuggets]}"
+
+                                if nugget_ix < len(feedback_nuggets) - 1:
+                                    max_dist = 0
+                                    for ix in range(nugget_ix + 1, len(feedback_nuggets)):
+                                        if feedback_nuggets_old_cached_distances[ix] > self._max_distance:
+                                            max_dist = max(max_dist, feedback_nuggets[ix][CachedDistanceSignal])
+                                    if max_dist > self._max_distance:
+                                        self._max_distance = max_dist
+                                        statistics[attribute.name]["max_distances"].append(max_dist)
+                                        logger.info(f"CONFIRMED NUGGET FROM RANKED LIST: Increased the maximum distance"
+                                                    f"to {self._max_distance}.")
+                                    else:
+                                        logger.info("CONFIRMED NUGGET FROM RANKED LIST: Did not change the maximum "
+                                                    "distance since it would not be increased.")
+                                else:
+                                    logger.info("CONFIRMED NUGGET FROM RANKED LIST: Did not change the maximum "
+                                                "distance since the confirmed nugget is at the bottom of the list.")
+                            else:
+                                logger.info("CONFIRMED NUGGET FROM RANKED LIST: Did not change the maximum distance "
+                                            "since the document was already below the old threshold.")
+                        else:
+                            logger.info("CONFIRMED NUGGET NOT IN RANKED LIST: Did not change the maximum distance "
+                                        "since the confirmed nugget was not in the ranked list.")
 
                 if self.store_best_guesses: # and (num_feedback == 0 or (num_feedback+1) % 5 == 0):
                     best_guesses = []
@@ -606,84 +559,6 @@ class RankingBasedMatcher(BaseMatcher):
             logger.info(f"Updated remaining documents in {tak - tik} seconds.")
 
             statistics[attribute.name]["runtime"] = tak - start_matching
-
-    def _update_new_nugget_contexts(self, new_docs: List[Document], added_reason: AddedReason,
-                                    old_distances: Dict[InformationNugget, float]):
-        # Computes the newly added nuggets in this feedback round and creates the corresponding instances wrapping these updates
-        # To determine whether a nugget is newly added, the method considers the `_old_feedback_nuggets` list
-
-        best_matches: List[InformationNugget] = [new_doc.nuggets[new_doc[CurrentMatchIndexSignal]] for new_doc in
-                                                 new_docs]
-
-        self._new_nugget_contexts.extend([NewlyAddedNuggetContext(nugget,
-                                                                  old_distances[nugget] if nugget in old_distances else None,
-                                                                  nugget[CachedDistanceSignal],
-                                                                  added_reason)
-                                          for nugget in best_matches if nugget not in self._old_feedback_nuggets])
-
-    def _compute_threshold_position_updates(self, document_base, old_distances):
-        # Computes all threshold position updates of the current feedback round based on the old and new distances of the nuggets as well as the old and new threshold
-        threshold_position_updates: Dict[str, Tuple[ThresholdPositionUpdate, Optional[ThresholdPositionUpdate]]] = dict()
-
-        for nugget in document_base.nuggets:
-            # We only care about nuggets representing a current best guesses
-            is_best_guess = nugget.document.nuggets[nugget.document[CurrentMatchIndexSignal]].text == nugget.text
-            if not is_best_guess:
-                continue
-
-            # Since we map the nuggets text to the corresponding update and there can be nuggets with equal texts, there can already be updates created for the current nugget's text
-            old_update = threshold_position_updates[nugget.text][0] if nugget.text in threshold_position_updates else None
-
-            # Compute old and new threshold position of the current nugget
-            if self._old_max_distance == -1:
-                old_threshold_position = None
-            else:
-                old_threshold_position = ThresholdPosition.ABOVE if old_distances[nugget] > self._old_max_distance \
-                    else ThresholdPosition.BELOW
-            new_threshold_position = ThresholdPosition.ABOVE if nugget[CachedDistanceSignal] > self._max_distance \
-                else ThresholdPosition.BELOW
-
-            # Create update instances if old and new position differ
-            if old_threshold_position != new_threshold_position:
-                # If there's already a similar update created for the text of the current nugget, replace it by new one and increment its counter by one
-                if (old_update is not None and
-                        old_update.old_position == old_threshold_position and
-                        old_update.new_position == new_threshold_position):
-                    threshold_position_updates[nugget.text] = (ThresholdPositionUpdate(nugget.text,
-                                                                                       old_threshold_position,
-                                                                                       new_threshold_position,
-                                                                                       old_distances[nugget] if nugget in old_distances else None,
-                                                                                       nugget[CachedDistanceSignal],
-                                                                                       old_update.count + 1),
-                                                               None)
-                # If there's already an update present whose type (above -> below / below -> above) is different, create new update and keep old one
-                elif old_update is not None:
-                    threshold_position_updates[nugget.text] = (old_update,
-                                                               ThresholdPositionUpdate(nugget.text,
-                                                                                       old_threshold_position,
-                                                                                       new_threshold_position,
-                                                                                       old_distances[nugget] if nugget in old_distances else None,
-                                                                                       nugget[CachedDistanceSignal],
-                                                                                       1))
-                # If there's no update present for the text of the current nugget, just create new one
-                else:
-                    threshold_position_updates[nugget.text] = (ThresholdPositionUpdate(nugget.text,
-                                                                                       old_threshold_position,
-                                                                                       new_threshold_position,
-                                                                                       old_distances[nugget] if nugget in old_distances else None,
-                                                                                       nugget[CachedDistanceSignal],
-                                                                                       1),
-                                                               None)
-
-        # Create final result by concatenating all created updates
-        result = []
-        for first_update, second_update in threshold_position_updates.values():
-            if second_update is None:
-                result.append(first_update)
-            else:
-                result.extend([first_update, second_update])
-
-        return result
 
     def to_config(self) -> Dict[str, Any]:
         return {
