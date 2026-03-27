@@ -21,3 +21,8 @@
 /evaluation/datasets/nobel/documents
 /evaluation/results/
 /logs/
+
+**/datasets/
+**/executables/
+**/event_logs/
+**/logs/
