@@ -26,3 +26,6 @@
 **/executables/
 **/event_logs/
 **/logs/
+
+**/executable/
+**/build/
