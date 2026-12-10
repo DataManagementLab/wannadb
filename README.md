@@ -1,5 +1,30 @@
 # WannaDB: Ad-hoc SQL Queries over Text Collections
 
+## Choose an interface
+
+| Task                                       | Start here                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------ |
+| Deploy or operate the web backend          | [Web deployment and recovery](DEPLOYMENT.md)                                   |
+| Start the web frontend                     | [WannaDBWeb frontend](https://github.com/DataManagementLab/wannadbDemo#readme) |
+| Integrate with the web API                 | [API contract and examples](ROUTES.md)                                         |
+| Understand web services, images and queues | [Web architecture](WEBSERVER_STRUCTURE.md)                                     |
+| Contribute to the web backend              | [Contribution and documentation conventions](CONTRIBUTING.md)                  |
+| Use the desktop GUI or core library        | The research and desktop reference below                                       |
+
+## Web backend deployment
+
+Use [DEPLOYMENT.md](DEPLOYMENT.md) for the supported runtime, environment setup,
+compatible backend/frontend rollout, migration catalog, backup/restore and recovery
+procedures. Run its commands from the backend checkout. Expected startup results are
+an exit-zero migration job and a ready API with consumers for both task queues.
+
+Use the existing parent-level `wannadb.sh` launcher when coordinating both checkouts
+on one host; its adjacent `WANNADB_STARTUP.md` describes development/production
+startup and restart. Keep your existing Compose project names and database volumes.
+
+The sections below retain the desktop/research reference. Web contributor checks are
+listed separately in [CONTRIBUTING.md](CONTRIBUTING.md#validate-a-web-change).
+
 ![System overview of WannaDB, consisting of offline preprocessing and only table filling phase](doc/overview_horizontal.png)
 
 WannaDB allows users to explore unstructured text collections by automatically organizing the relevant information nuggets in a table. It supports ad-hoc SQL queries over text collections using a novel two-phased approach: First, a superset of information nuggets is extracted from the texts using existing extractors such as named entity recognizers. The extractions are then interactively matched to a structured table definition as requested by the user.
@@ -11,13 +36,13 @@ Watch our [demo video](https://link.tuda.systems/aset-video) or [read our paper]
 Our tool is provided ready-to-use with a graphical user interface that allows to load own text collections and execute the table extraction on them.
 
 ![Screenshot of the WannaDB GUI: Main Window](doc/wannadb_main.png)
-*Main Window, specify the query or attributes list, check current table filling state and inspect the result table.*
+_Main Window, specify the query or attributes list, check current table filling state and inspect the result table._
 
 ![Screenshot of the WannaDB GUI: Matching process](doc/wannadb_matching.png)
-*Interactive matching, inspect the current list of feedback requests and confirm matches or request detailed inspection.*
+_Interactive matching, inspect the current list of feedback requests and confirm matches or request detailed inspection._
 
 ![Screenshot of the WannaDB GUI: Inspecting a single document to confirm or fix a match](doc/wannadb_inspection.png)
-*Inspect a single document, see the extractions in context and chose the correct one (including custom text spans)  or state that the document does not contain a relevant value.*
+_Inspect a single document, see the extractions in context and chose the correct one (including custom text spans) or state that the document does not contain a relevant value._
 
 ## Usage
 
@@ -31,31 +56,31 @@ See [EXTRACTORS.md](EXTRACTORS.md) for more information on the interactive extra
 
 ## Installation
 
-This project requires Python 3.10 or newer.
+The steps below install the desktop and core components. For the web application, use [Web backend deployment](#web-backend-deployment) and the [frontend README](https://github.com/DataManagementLab/wannadbDemo#readme). The web images use Python 3.11 with role-specific dependencies: only the workers install Torch, the core requirements and model assets. See [image roles](WEBSERVER_STRUCTURE.md#image-roles).
 
-##### 1. Create a virtual environment.
+### 1. Create a virtual environment
 
-```
+```sh
 python -m venv venv
 source venv/bin/activate
 export PYTHONPATH="."
 ```
 
-##### 2. Install the dependencies.
+### 2. Install the dependencies
 
-```
+```sh
 pip install --upgrade pip
-pip install --use-pep517 -r requirements.txt
+pip install --use-pep517 -r core-requirements.txt
 pip install --use-pep517 pytest
 ```
 
 You may have to install `torch` by hand if you want to use CUDA:
 
-https://pytorch.org/get-started/locally/
+<https://pytorch.org/get-started/locally/>
 
-##### 3. Run the tests.
+### 3. Run the tests
 
-```
+```sh
 pytest
 ```
 
@@ -63,7 +88,7 @@ pytest
 
 The code in this repository is the result of several scientific publications. If you build upon WannaDB, please cite:
 
-```
+```bibtex
 @inproceedings{wannadb@BTW23,
 author = {Hättasch, Benjamin AND Bodensohn, Jan-Micha AND Vogel, Liane AND Urban, Matthias AND Binnig, Carsten},
 title = {WannaDB: Ad-hoc SQL Queries over Text Collections},
@@ -78,7 +103,7 @@ address = {}
 
 If you want to reference specific features/parts, our further publications might be relevant:
 
-```
+```bibtex
 @inproceedings{aset@SIGMOD22,
 author = {H\"{a}ttasch, Benjamin and Bodensohn, Jan-Micha and Binnig, Carsten},
 title = {Demonstrating ASET: Ad-Hoc Structured Exploration of Text Collections},
@@ -98,7 +123,7 @@ series = {SIGMOD '22}
 }
 ```
 
-```
+```bibtex
 @inproceedings{aset@AIDB21,
     author = {H{\"a}ttasch, Benjamin and Bodensohn, Jan-Micha and Binnig, Carsten},
     year = "2021",
@@ -110,7 +135,7 @@ series = {SIGMOD '22}
 }
 ```
 
-```
+```bibtex
 @inproceedings{wannadb@DESIRES21,
     author = {H{\"{a}}ttasch, Benjamin},
     title = "WannaDB: Ad-hoc Structured Exploration of Text Collections Using Queries",
@@ -131,25 +156,24 @@ series = {SIGMOD '22}
 
 WannaDB is dually licensed under both AGPLv3 for the free usage by end users or the embedding in Open Source projects, and a commercial license for the integration in industrial projects and closed-source tool chains. More details can be found in [our licence agreement](LICENSE.md).
 
-
 ## Availability of Code & Datasets
 
 We publish the source code four our system as discussed in the papers here. Additionally, we publish code to reproduce our experiments in a separate repository (coming soon).
 
 Unfortunately, we cannot publish the datasets online due to copyright issues. We will send them via email on request to everyone interested and hope they can be of benefit for other research, too.
 
-
 ## Implementation details
 
-The core of WannaDB (extraction and matching) was previously developed by us under the name [ASET (Ad-hoc Structured Exploration of Text Collections)](https://link.tuda.systems/aset). To better reflect the whole application cycle vision we present with this paper, we switchted the name to WannaDB. 
+The core of WannaDB (extraction and matching) was previously developed by us under the name [ASET (Ad-hoc Structured Exploration of Text Collections)](https://link.tuda.systems/aset). To better reflect the whole application cycle vision we present with this paper, we switchted the name to WannaDB.
 
 ### Repository structure
 
 This repository is structured as follows:
 
-* `wannadb`, `wannadb_parsql`, and `wannadb_ui` contain the implementation of ASET and the GUI.
-* `scripts` contains helpers, like a stand-alone preprocessing script.
-* `tests` contains pytest tests.
+- `wannadb`, `wannadb_parsql`, and `wannadb_ui` contain the implementation of ASET and the GUI.
+- `scripts` contains helpers, like a stand-alone preprocessing script.
+- `tests` contains pytest tests.
+- `wannadb_web` contains the code base for the backend of WannaDB.
 
 ### Architecture: Core
 
@@ -157,7 +181,7 @@ The core implementation of WannaDB is in the `wannadb` package and implemented a
 
 **Data model**
 
-`data` contains WannaDB's data model. The entities are `InformationNugget`s, `Attribute`s, `Document`s, and the `DocumentBase`. 
+`data` contains WannaDB's data model. The entities are `InformationNugget`s, `Attribute`s, `Document`s, and the `DocumentBase`.
 
 A nugget is an information piece obtained from a document. An attribute is a table column that gets
 populated with information from the documents. A document is a textual document, and the document base is a collection of documents and provides facilities for `BSON` serialization, consistency checks, and data access.
@@ -192,3 +216,13 @@ The `Statistics` object allows you to easily record information during runtime. 
 ### Architecture: GUI
 
 The GUI implementation can be found in the `wannadb_ui` package. `wannadb_api.py` provides an asynchronous API for the `wannadb` library using PyQt's slots and signals mechanism. `main_window.py`, `document_base.py`, and `interactive_window.py` contain different parts of the user interface, and `common.py` contains base classes for some recurring user interface elements.
+
+### Architecture: Backend Database Schema
+
+The diagram below illustrates the backend application’s Entity-Relationship Diagram (ERD), detailing its database structure and relationships.
+
+<picture>
+  <source srcset="doc/WannaDB-Web_DB_ERD_dark.drawio.svg" media="(prefers-color-scheme: dark)">
+  <source srcset="doc/WannaDB-Web_DB_ERD_light.drawio.svg" media="(prefers-color-scheme: light)">
+  <img src="doc/WannaDB-Web_DB_ERD_light.drawio.svg" alt="diagram">
+</picture>

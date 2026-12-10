@@ -4,8 +4,13 @@
 /.pytest_cache/
 .DS_Store
 .python-version
+**/.env/**
+!**/.gitkeep
 
 /models/
+
+1_:memory:
+
 /cache/
 /build/
 /executables/
@@ -17,7 +22,12 @@
 *.bson
 
 
+*.spec
 /evaluation/datasets/aviation/documents
 /evaluation/datasets/nobel/documents
 /evaluation/results/
 /logs/
+
+postgres/__pycache__
+flask_app/__pycache__
+1_:memory:
