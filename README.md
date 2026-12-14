@@ -59,6 +59,36 @@ https://pytorch.org/get-started/locally/
 pytest
 ```
 
+## Matching feedback history
+
+The desktop matcher saves each run as a separate session in `event_logs/`.
+Its UUID is stored as `matching_session_id` in the matching pipeline element's statistics.
+To enable the same history for a library caller, pass `event_logger=MatchingEventLogger()` to
+`RankingBasedMatcher`. The session includes the document base, its existing mappings, and matcher
+configuration as they stood before the first feedback.
+
+The Python API can inspect a session and rebuild its table. If the matching configuration uses
+models, initialize WannaDB's resource manager as usual. For a custom matcher configuration, pass
+the configured matcher as `matcher=...` to the replayer.
+
+```python
+from wannadb.matching.matching_replay import RankingBasedMatchingReplayer
+
+replayer = RankingBasedMatchingReplayer()
+events = replayer.history(session_id)
+result = replayer.replay(session_id)
+
+# Choose the ID of an is-match, no-match-in-document, or custom-match event.
+replayer.revert_event(session_id, event_id)
+result = replayer.replay(session_id)
+table = result.document_base.to_table_dict(kind="text")
+unresolved = result.unresolved_feedback
+```
+
+Replay starts from the saved snapshot and recomputes rankings, thresholds, and inferred cells.
+It preserves later decisions whose targets still exist. A later confirmation of a candidate
+generated solely by reverted feedback is listed in `unresolved_feedback`.
+
 ## Citing WannaDB
 
 The code in this repository is the result of several scientific publications. If you build upon WannaDB, please cite:
