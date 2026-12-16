@@ -438,6 +438,26 @@ class RankingBasedMatcher(BaseMatcher):
         statistics: Statistics, state: AttributeMatchingState,
         feedback_nuggets: tuple[InformationNugget, ...], old_distances: tuple[float, ...],
     ) -> None:
+        """Record that the document has no value for the attribute.
+
+        Remove the document from pending matches. The rejected nugget's rank
+        can lower the acceptance threshold when threshold adjustment is enabled.
+
+        :param attribute: Attribute being matched.
+        :type attribute: Attribute
+        :param document: Document confirmed to have no value for the attribute.
+        :type document: Document
+        :param nugget: Rejected nugget, or None if it could no longer be resolved during replay.
+        :type nugget: InformationNugget | None
+        :param statistics: Statistics updated with the rejection and any threshold change.
+        :type statistics: Statistics
+        :param state: Current matching state for the attribute.
+        :type state: AttributeMatchingState
+        :param feedback_nuggets: Nuggets in the order shown for this round.
+        :type feedback_nuggets: tuple[InformationNugget, ...]
+        :param old_distances: Distances for those nuggets before feedback was applied.
+        :type old_distances: tuple[float, ...]
+        """
         state.remaining_documents.remove(document)
         state.docs_with_added_nuggets.pop(document, None)
         document.attribute_mappings[attribute.name] = []
@@ -467,6 +487,29 @@ class RankingBasedMatcher(BaseMatcher):
         interaction_callback: BaseInteractionCallback,
         status_callback: BaseStatusCallback,
     ) -> List[InformationNugget]:
+        """Confirm a manually selected text span and find similar nuggets.
+
+        The start and end offsets are inclusive and exclusive, respectively.
+        Return the confirmed nugget first, followed by any nuggets extracted
+        from the remaining documents.
+
+        :param attribute: Attribute being matched.
+        :type attribute: Attribute
+        :param document: Document containing the selected span.
+        :type document: Document
+        :param start: Inclusive character offset of the selected span.
+        :type start: int
+        :param end: Exclusive character offset of the selected span.
+        :type end: int
+        :param state: Current matching state for the attribute.
+        :type state: AttributeMatchingState
+        :param statistics: Statistics updated with the confirmation and any additional extractions.
+        :type statistics: Statistics
+        :param interaction_callback: Callback used by the nugget processing pipeline for user interaction.
+        :type interaction_callback: BaseInteractionCallback
+        :param status_callback: Callback used by the nugget processing pipeline to report progress.
+        :type status_callback: BaseStatusCallback
+        """
         statistics[attribute.name]["num_custom_match"] += 1
 
         statistics[attribute.name]["num_confirmed_match"] += 1
@@ -588,6 +631,28 @@ class RankingBasedMatcher(BaseMatcher):
         statistics: Statistics, state: AttributeMatchingState,
         feedback_nuggets: tuple[InformationNugget, ...], old_distances: tuple[float, ...], legacy_replay: bool,
     ) -> None:
+        """Apply one or more confirmations and rescore pending documents.
+
+        Confirmations from the ranked list can raise the acceptance threshold.
+        Legacy replay preserves the original match-index handling and tie-breaking.
+
+        :param attribute: Attribute being matched.
+        :type attribute: Attribute
+        :param confirmed: Nuggets accepted in this round, with one nugget per confirmed document.
+        :type confirmed: List[InformationNugget]
+        :param from_ranked_list: Whether to consider the confirmations for ranked-list threshold adjustment.
+        :type from_ranked_list: bool
+        :param statistics: Statistics updated with the confirmations and any threshold changes.
+        :type statistics: Statistics
+        :param state: Current matching state for the attribute.
+        :type state: AttributeMatchingState
+        :param feedback_nuggets: Nuggets in the order shown for this round.
+        :type feedback_nuggets: tuple[InformationNugget, ...]
+        :param old_distances: Distances for those nuggets before feedback was applied.
+        :type old_distances: tuple[float, ...]
+        :param legacy_replay: Whether to use the match-index handling and tie-breaking of version 1 sessions.
+        :type legacy_replay: bool
+        """
         for nugget in confirmed:
             document = nugget.document
             state.remaining_documents.remove(document)
