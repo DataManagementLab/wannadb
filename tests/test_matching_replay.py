@@ -1,11 +1,17 @@
+import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 
 import numpy as np
 
 from wannadb.configuration import Pipeline
 from wannadb.data.data import Attribute, Document, DocumentBase, InformationNugget
-from wannadb.data.signals import CachedContextSentenceSignal, ExtractorNameSignal, LabelEmbeddingSignal, SentenceStartCharsSignal
+from wannadb.data.signals import (
+    CachedContextSentenceSignal, CachedDistanceSignal, ExtractorNameSignal, LabelEmbeddingSignal,
+    SentenceStartCharsSignal,
+)
 from wannadb.event_logger import MatchingEventLogger, REVERTIBLE_ACTIONS
 from wannadb.interaction import InteractionCallback
 from wannadb.matching.custom_match_extraction import DummyCustomMatchExtractor
@@ -36,7 +42,11 @@ class FixtureDistance(BaseDistance):
 class FixtureExtractor(DummyCustomMatchExtractor):
     identifier = "FixtureExtractor"
 
+    def __init__(self):
+        self.calls = 0
+
     def __call__(self, nugget, documents):
+        self.calls += 1
         assert documents
         return [(document, 1, 2) for document in documents if document.name == "B"]
 
@@ -70,16 +80,20 @@ def make_matcher(distance, event_logger=None, **options):
     return RankingBasedMatcher(**(config | options))
 
 
-def run_matching(matcher, base, *actions, skip=()):
+def run_matching(matcher, base, *actions, skip=(), prompts=None):
     actions = iter(actions)
     documents = {document.name: document for document in base.documents}
 
     def feedback(_identifier, prompt):
         if "do-attribute-request" in prompt:
             return {"do-attribute": prompt["attribute"].name not in skip}
+        if prompts is not None:
+            prompts.append(prompt)
         event = next(actions, ("stop-interactive-matching",))
         if event[0] == "stop-interactive-matching":
             return {"message": event[0]}
+        if event[0] == "multi-match":
+            return {"message": event[0], "nuggets": [documents[name].nuggets[index] for name, index in event[1:]]}
         action, name, index = event
         document = documents[name]
         if action == "custom-match":
@@ -157,26 +171,136 @@ class MatchingReplayTests(unittest.TestCase):
         self.assertEqual(result.unresolved_feedback, [])
         self.assertEqual(sum(event["action"] == "revert-event" for event in replayer.history(session_id)), 1)
 
-    def test_revert_custom_span_removes_generated_nuggets_and_reports_dependent_feedback(self):
+    def test_bulk_confirmation_replays_and_reverts_as_one_action(self):
+        base = make_base("ABCD")
+        matcher = make_matcher(FixtureDistance({(("A", 0), ("D", 0)): 0.2}), self.logger)
+        prompts = []
+        statistics = run_matching(
+            matcher, base, ("multi-match", ("B", 0), ("A", 0)), ("is-match", "C", 0), prompts=prompts,
+        )
+        self.assertEqual(base.to_table_dict(kind="text")["value"], [["x"], ["x"], ["x"], ["x"]])
+        self.assertEqual(len(prompts[0]["all-guessed-nugget-matches"]), 4)
+        self.assertEqual(prompts[0]["max-distance-change"], 0)
+        self.assertEqual(len(prompts[0]["nugget-updates-context"].threshold_position_updates), 1)
+        self.assertEqual(prompts[0]["sampling-mode"], "MOST_UNCERTAIN")
+
+        session_id = statistics["matching_session_id"]
+        replayer = RankingBasedMatchingReplayer(self.logger, matcher=matcher)
+        result = replayer.replay(session_id)
+        self.assertEqual(result.document_base.to_bson(), base.to_bson())
+        self.assertEqual(
+            [nugget.document.name for nugget in result.document_base.attributes[0].confirmed_matches],
+            ["B", "A", "C"],
+        )
+        bulk_id, _ = self.feedback_ids(replayer, session_id)
+        replayer.revert_event(session_id, bulk_id)
+        undone = replayer.replay(session_id)
+        self.assertEqual(undone.document_base.to_table_dict(kind="text")["value"], [[], [], ["x"], []])
+        self.assertEqual(undone.unresolved_feedback, [])
+
+    def test_missing_target_surfaces_the_whole_bulk_confirmation_for_review(self):
+        base = make_base("ABCD")
+        matcher = make_matcher(
+            FixtureDistance({(("A", 1), ("B", 1)): 0.1}),
+            self.logger, find_additional_nuggets=FixtureExtractor(),
+        )
+        stats = run_matching(matcher, base, ("custom-match", "A", 1),
+                             ("multi-match", ("B", 1), ("C", 0)), ("is-match", "D", 0))
+        session_id = stats["matching_session_id"]
+        replayer = RankingBasedMatchingReplayer(self.logger, matcher=matcher, undo_additional_extraction=True)
+        custom_id, bulk_id, _ = self.feedback_ids(replayer, session_id)
+        replayer.revert_event(session_id, custom_id)
+        undone = replayer.replay(session_id)
+
+        self.assertEqual(undone.document_base.to_table_dict(kind="text")["value"], [[], [], [], ["x"]])
+        self.assertEqual([item["event_id"] for item in undone.unresolved_feedback], [bulk_id])
+        self.assertEqual(undone.unresolved_feedback[0]["documents"], ["B", "C"])
+
+        retained = RankingBasedMatchingReplayer(self.logger, matcher=matcher).replay(session_id)
+        self.assertEqual(retained.document_base.to_table_dict(kind="text")["value"], [[], ["y"], ["x"], ["x"]])
+        self.assertEqual(retained.unresolved_feedback, [])
+
+    def test_custom_undo_policy_controls_later_confirmations_in_both_attributes(self):
         base = make_base(attributes=("value", "next"))
         distances = FixtureDistance({(("A", 1), ("B", 1)): 0.1})
         matcher = make_matcher(distances, self.logger, find_additional_nuggets=FixtureExtractor())
         stats = run_matching(
             matcher, base, ("custom-match", "A", 1), ("is-match", "B", 1), ("stop-interactive-matching",),
-            ("is-match", "B", 1), ("is-match", "C", 0),
+            ("is-match", "B", 1), ("is-match", "C", 0), ("is-match", "A", 1),
         )
         session_id = stats["matching_session_id"]
-        replayer = RankingBasedMatchingReplayer(self.logger, matcher=matcher)
+        replayer = RankingBasedMatchingReplayer(
+            self.logger, matcher=matcher, undo_additional_extraction=True,
+        )
         original = replayer.replay(session_id)
         self.assertEqual(original.document_base.to_bson(), base.to_bson())
         self.assertEqual(original.unresolved_feedback, [])
 
-        custom_id, dependent_id, cross_attribute_id, _ = self.feedback_ids(replayer, session_id)
+        custom_id, dependent_id, cross_attribute_id, _, manual_span_id = self.feedback_ids(replayer, session_id)
+        custom_event = next(event for event in replayer.history(session_id) if event.get("id") == custom_id)
+        self.assertEqual(custom_event["additional_nuggets"], [["B", 1, 2]])
         replayer.revert_event(session_id, custom_id)
         undone = replayer.replay(session_id)
         self.assertEqual([[n.start_char for n in doc.nuggets] for doc in undone.document_base.documents], [[0], [0], [0]])
-        self.assertEqual([item["event_id"] for item in undone.unresolved_feedback], [dependent_id, cross_attribute_id])
+        self.assertEqual(
+            [item["event_id"] for item in undone.unresolved_feedback],
+            [dependent_id, cross_attribute_id, manual_span_id],
+        )
         self.assertEqual(undone.document_base.to_table_dict(kind="text")["next"], [[], [], ["x"]])
+
+        preserving = RankingBasedMatchingReplayer(self.logger, matcher=matcher).replay(session_id)
+        self.assertEqual([item["event_id"] for item in preserving.unresolved_feedback], [manual_span_id])
+        self.assertEqual(preserving.document_base.to_table_dict(kind="text")["value"], [[], ["y"], []])
+        self.assertEqual(preserving.document_base.to_table_dict(kind="text")["next"], [[], ["y"], ["x"]])
+        self.assertEqual([[n.start_char for n in doc.nuggets] for doc in preserving.document_base.documents],
+                         [[0], [0, 1], [0]])
+
+    def test_preserved_extraction_is_rescored_without_the_reverted_confirmation(self):
+        base = make_base()
+        extractor = FixtureExtractor()
+        distances = FixtureDistance({
+            (("A", 1), ("B", 1)): 0.1,
+            (("C", 0), ("B", 1)): 0.8,
+        })
+        matcher = make_matcher(distances, self.logger, find_additional_nuggets=extractor)
+        stats = run_matching(matcher, base, ("is-match", "C", 0), ("custom-match", "A", 1))
+        self.assertEqual(base.to_table_dict(kind="text")["value"], [["y"], ["y"], ["x"]])
+        session_id = stats["matching_session_id"]
+        replayer = RankingBasedMatchingReplayer(self.logger, matcher=matcher, undo_additional_extraction=False)
+        _, custom_id = self.feedback_ids(replayer, session_id)
+        replayer.revert_event(session_id, custom_id)
+        result = replayer.replay(session_id)
+
+        self.assertEqual(result.document_base.to_table_dict(kind="text")["value"], [[], [], ["x"]])
+        self.assertEqual(result.document_base.documents[1].nuggets[1][CachedDistanceSignal], 0.8)
+        self.assertEqual(result.statistics["value"]["num_confirmed_match"], 1)
+        self.assertEqual(result.statistics["value"]["num_feedback"], 2)
+        self.assertEqual(extractor.calls, 1)
+
+    def test_preserve_mode_reconstructs_extractions_from_older_sessions(self):
+        base = make_base()
+        extractor = FixtureExtractor()
+        matcher = make_matcher(FixtureDistance({}), self.logger, find_additional_nuggets=extractor)
+        stats = run_matching(matcher, base, ("custom-match", "A", 1), ("is-match", "B", 1))
+        session_id = stats["matching_session_id"]
+        with closing(sqlite3.connect(self.logger.open_session(session_id).path)) as connection, connection:
+            connection.execute("UPDATE baseline SET version = 1")
+            for sequence, payload in connection.execute("SELECT sequence, payload FROM events").fetchall():
+                event = json.loads(payload)
+                if event["action"] == "custom-match":
+                    event.pop("additional_nuggets")
+                    connection.execute("UPDATE events SET payload = ? WHERE sequence = ?", (json.dumps(event), sequence))
+
+        replayer = RankingBasedMatchingReplayer(self.logger, matcher=matcher, undo_additional_extraction=False)
+        custom_id, _ = self.feedback_ids(replayer, session_id)
+        replayer.revert_event(session_id, custom_id)
+        original_history = replayer.history(session_id)
+        result = replayer.replay(session_id)
+
+        self.assertEqual(result.unresolved_feedback, [])
+        self.assertEqual(result.document_base.to_table_dict(kind="text")["value"], [[], ["y"], []])
+        self.assertEqual(replayer.history(session_id), original_history)
+        self.assertEqual(extractor.calls, 2)
 
     def test_final_document_custom_selection_does_not_run_empty_generalization(self):
         base = make_base("A")

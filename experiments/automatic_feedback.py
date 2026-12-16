@@ -236,7 +236,7 @@ class AutomaticRandomFaultyRankingBasedMatchingFeedback(BaseInteractionCallback)
         for doc in self._documents:
             if doc["id"] == nugget.document.name:
                 document = doc
-        
+
         correct_decision_match, correct_decision_match_exists, correct_decision_no_match = None, None, None
         # check whether nugget matches attribute
         for mention in document["mentions"][attribute_name]:
@@ -393,7 +393,7 @@ class AutomaticFaultyCustomMatchesRandomRankingBasedMatchingFeedback(BaseInterac
                 "nugget": nugget,
                 "not-a-match": nugget
             }
-            
+
         self._nr_feedback += 1
         # randomly decide whether the nugget is a match or not
         if (rand := random.random()) < (1 - self._faulty_probability):

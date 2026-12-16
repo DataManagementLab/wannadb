@@ -10,6 +10,7 @@ from PyQt6.QtGui import QFont, QPixmap, QPainter, QColor
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel, QScrollArea, QFrame, QHBoxLayout, QDialog, QPushButton, \
     QMainWindow, QTextEdit
 
+from wannadb.change_captor import AddedReason, ThresholdPosition
 from wannadb.data.data import InformationNugget
 
 # fonts
@@ -45,11 +46,6 @@ LIGHT_GREEN = "#ececcb"
 INPUT_DOCS_COLUMN_NAME = "input_document"
 
 
-class ThresholdPosition(Enum):
-    ABOVE = 1
-    BELOW = 2
-
-
 class AvailableVisualizationsLevel(Enum):
     DISABLED = 0
     LEVEL_1 = 1
@@ -60,23 +56,6 @@ class NuggetUpdateType(Enum):
     NEWLY_ADDED = 1
     THRESHOLD_POSITION_UPDATE = 2
     BEST_MATCH_UPDATE = 3
-
-
-class AddedReason(Enum):
-    """
-    Corresponds to the reason why the framework decided to newly add a nugget to the overview list.
-    """
-
-    MOST_UNCERTAIN = "The documents match belongs to the considered most uncertain matches."
-    INTERESTING_ADDITIONAL_EXTRACTION = "The document recently got interesting additional extraction to the list."
-    AT_THRESHOLD = "The distance of the guessed match is within the considered range around the threshold."
-
-    def __init__(self, corresponding_tooltip_text: str):
-        self._corresponding_tooltip_text = corresponding_tooltip_text
-
-    @property
-    def corresponding_tooltip_text(self):
-        return self._corresponding_tooltip_text
 
 
 class VisualizationProvidingItem:

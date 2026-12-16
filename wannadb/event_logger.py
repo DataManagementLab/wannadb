@@ -12,8 +12,12 @@ from wannadb.data.data import Attribute, Document, DocumentBase, InformationNugg
 
 
 EVENT_DIRECTORY = "event_logs"
-SESSION_VERSION = 1
-REVERTIBLE_ACTIONS = {"is-match", "no-match-in-document", "custom-match"}
+SESSION_VERSION = 2
+REVERTIBLE_ACTIONS = {"is-match", "multi-match", "no-match-in-document", "custom-match"}
+
+
+def reverted_feedback_ids(events: list[dict]) -> set[str]:
+    return {event["reverts"] for event in events if event["action"] == "revert-event"}
 
 
 class MatchingSession:
@@ -22,6 +26,7 @@ class MatchingSession:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.id = path.stem
+        self.version = SESSION_VERSION
 
     @contextmanager
     def _connect(self):
@@ -52,8 +57,9 @@ class MatchingSession:
             version, snapshot, config = connection.execute(
                 "SELECT version, snapshot, config FROM baseline"
             ).fetchone()
-        if version != SESSION_VERSION:
+        if version not in (1, SESSION_VERSION):
             raise ValueError(f"Unsupported matching session version {version}")
+        self.version = version
         return DocumentBase.from_bson(snapshot), json.loads(config)
 
     def history(self) -> list[dict]:
@@ -130,20 +136,35 @@ class NuggetReferences:
 class MatchingHistory:
     """Encode live feedback and resolve retained decisions during replay."""
 
-    def __init__(self, session: MatchingSession, document_base: DocumentBase, replay: bool) -> None:
+    def __init__(
+        self,
+        session: MatchingSession,
+        document_base: DocumentBase,
+        replay_events: list[dict] | None = None,
+        *,
+        undo_additional_extraction: bool = True,
+    ) -> None:
         self.session = session
+        self.replaying = replay_events is not None
         self.references = NuggetReferences(document_base)
         self.unresolved: list[dict] = []
+        self.custom_extractions: dict[str, list[list]] = {}
+        self._documents = {document.name: document for document in document_base.documents}
         self._selected_attributes: dict[str, bool] = {}
         self._feedback: dict[str, deque[dict]] = defaultdict(deque)
-        if replay:
-            events = session.history()
-            reverted = {event["reverts"] for event in events if event["action"] == "revert-event"}
-            for event in events:
-                if event["action"] == "select-attribute":
-                    self._selected_attributes[event["attribute"]] = event["selected"]
-                elif (event["action"] != "revert-event") and event["id"] not in reverted:
+        if replay_events is None:
+            return
+
+        reverted = reverted_feedback_ids(replay_events)
+        for event in replay_events:
+            action = event["action"]
+            if action == "select-attribute":
+                self._selected_attributes[event["attribute"]] = event["selected"]
+            elif action != "revert-event":
+                if event["id"] not in reverted:
                     self._feedback[event["attribute"]].append(event)
+                elif action == "custom-match" and not undo_additional_extraction and event["additional_nuggets"]:
+                    self._feedback[event["attribute"]].append(event | {"action": "retain-additional-nuggets"})
 
     def select_attribute(self, attribute: Attribute, selected: bool) -> None:
         self.session._append({"action": "select-attribute", "attribute": attribute.name, "selected": selected})
@@ -161,6 +182,8 @@ class MatchingHistory:
         }
         if action == "custom-match":
             event.update(document=feedback["document"].name, start=int(feedback["start"]), end=int(feedback["end"]))
+        elif action == "multi-match":
+            event["nuggets"] = [self.references.reference(nugget) for nugget in feedback["nuggets"]]
         elif action in {"is-match", "no-match-in-document"}:
             event.update(
                 document=feedback["nugget"].document.name,
@@ -175,8 +198,17 @@ class MatchingHistory:
         while events:
             event = events.popleft()
             action = event["action"]
-            if action == "stop-interactive-matching":
+            if action in {"stop-interactive-matching", "skip-round"}:
                 return event, {"message": action}
+            if action == "multi-match":
+                nuggets = [self.references.resolve(reference) for reference in event["nuggets"]]
+                if not all(nugget is not None and nugget.document.name in documents for nugget in nuggets):
+                    self._mark_unresolved(event, "a nugget in the bulk confirmation is no longer available")
+                    continue
+                return event, {"message": action, "nuggets": nuggets}
+            if action == "retain-additional-nuggets":
+                spans = [(self._documents[name], start, end) for name, start, end in event["additional_nuggets"]]
+                return event, {"message": action, "spans": spans}
             document = documents.get(event["document"])
             if document is None:
                 self._mark_unresolved(event, "document is no longer available for matching")
@@ -196,9 +228,19 @@ class MatchingHistory:
             }
         return None, None
 
-    def applied(self, event: dict, new_nuggets: list[InformationNugget], replay: bool) -> None:
+    def applied(self, event: dict, new_nuggets: list[InformationNugget]) -> None:
         self.references.add(event["id"], new_nuggets)
-        if not replay:
+        if event["action"] == "custom-match":
+            # The first nugget is the manually selected span. The rest were extracted automatically.
+            spans = [
+                [nugget.document.name, int(nugget.start_char), int(nugget.end_char)]
+                for nugget in new_nuggets[1:]
+            ]
+            if self.replaying:
+                self.custom_extractions[event["id"]] = spans
+            else:
+                event["additional_nuggets"] = spans
+        if not self.replaying:
             self.session._append(event)
 
     def finish_replay(self) -> list[dict]:
@@ -209,9 +251,13 @@ class MatchingHistory:
         return self.unresolved
 
     def _mark_unresolved(self, event: dict, reason: str) -> None:
-        self.unresolved.append({
+        unresolved = {
             "event_id": event["id"],
             "attribute": event["attribute"],
-            "document": event["document"],
             "reason": reason,
-        })
+        }
+        if event["action"] == "multi-match":
+            unresolved["documents"] = [reference[1] for reference in event["nuggets"]]
+        else:
+            unresolved["document"] = event["document"]
+        self.unresolved.append(unresolved)
