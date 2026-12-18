@@ -9,7 +9,8 @@
 /cache/
 /build/
 /executables/
-/experiments/
+/experiments/*
+!/experiments/**/*.ipynb
 /event_logs/
 
 *.json
