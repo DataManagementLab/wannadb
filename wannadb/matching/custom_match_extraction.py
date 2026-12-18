@@ -705,6 +705,8 @@ class FaissSentenceSimilarityExtractor(BaseCustomMatchExtractor):
 
         self.detokenizer = TreebankWordDetokenizer()
 
+        nltk.download('punkt')
+
     def to_config(self) -> Dict[str, Any]:
         """
         Obtain a JSON-serializable representation of the extractor.

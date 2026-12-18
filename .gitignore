@@ -9,7 +9,8 @@
 /cache/
 /build/
 /executables/
-/experiments/
+/experiments/*
+!/experiments/**/*.ipynb
 /event_logs/
 
 *.json
@@ -21,3 +22,11 @@
 /evaluation/datasets/nobel/documents
 /evaluation/results/
 /logs/
+
+**/datasets/
+**/executables/
+**/event_logs/
+**/logs/
+
+**/executable/
+**/build/
