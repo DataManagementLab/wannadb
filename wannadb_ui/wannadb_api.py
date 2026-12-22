@@ -364,13 +364,15 @@ class WannaDBAPI(QObject):
             # load default matching phase
             self.status.emit("Loading matching phase...", -1)
 
+            # Keep custom nuggets in the same PCA coordinate system as existing nuggets.
+            pca_reducer = PCAReducer(fit_once=True)
             matching_phase = Pipeline(
                 [
                     SplitAttributeNameLabelParaphraser(do_lowercase=True, splitters=[" ", "_"]),
                     ContextSentenceCacher(),
                     SBERTLabelEmbedder("SBERTBertLargeNliMeanTokensResource"),
                     SBERTDocumentSentenceEmbedder("SBERTBertLargeNliMeanTokensResource"),
-                    PCAReducer(),
+                    pca_reducer,
                     #TSNEReducer(),
                     RankingBasedMatcher(
                         distance=SignalsMeanDistance(
@@ -397,7 +399,7 @@ class WannaDBAPI(QObject):
                                 SBERTTextEmbedder("SBERTBertLargeNliMeanTokensResource"),
                                 BERTContextSentenceEmbedder("BertLargeCasedResource"),
                                 RelativePositionEmbedder(),
-                                PCAReducer(),
+                                pca_reducer,
                                 #TSNEReducer()
                             ]
                         ),

@@ -2,7 +2,7 @@ import logging
 from abc import ABC
 from typing import Dict, Any
 
-from numpy import ndarray
+from numpy import ndarray, pad
 from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
 
@@ -36,9 +36,14 @@ class DimensionReducer(BasePipelineElement, ABC):
 class PCAReducer(DimensionReducer):
     identifier: str = "PCAReducer"
 
-    def __init__(self):
+    def __init__(self, fit_once: bool = False) -> None:
+        """Initialize the reducer.
+
+        :param fit_once: reuse the first fitted projection for subsequent batches
+        """
         super().__init__()
         self.pca = PCA(n_components=3)
+        self._fit_once = fit_once
 
     def __call__(
             self,
@@ -52,8 +57,7 @@ class PCAReducer(DimensionReducer):
         nugget_embeddings = [nugget[TextEmbeddingSignal] for nugget in document_base.nuggets]
         all_embeddings = attribute_embeddings + nugget_embeddings
 
-        if len(all_embeddings) < 3:
-            logger.warning("Not enough data to apply dimension reduction, will not compute them.")
+        if not all_embeddings:
             return
 
         dimension_reduced_embeddings = self.reduce_dimensions(all_embeddings)
@@ -67,17 +71,26 @@ class PCAReducer(DimensionReducer):
                     PCADimensionReducedTextEmbeddingSignal(embedding))
 
     def reduce_dimensions(self, data) -> ndarray:
-        self.pca.fit(data)
-        return self.pca.transform(data)
+        """Project embeddings into three display coordinates.
+
+        :param data: embedding vectors to project
+        :return: projected vectors, padded with zeros when fewer components are available
+        """
+        if not self._fit_once or not hasattr(self.pca, "components_"):
+            self.pca.n_components = min(3, len(data), len(data[0]))
+            self.pca.fit(data)
+        embeddings = self.pca.transform(data)
+        return pad(embeddings, ((0, 0), (0, 3 - embeddings.shape[1])))
 
     def to_config(self) -> Dict[str, Any]:
         return {
-            "identifier": self.identifier
+            "identifier": self.identifier,
+            "fit_once": self._fit_once
         }
 
     @classmethod
     def from_config(cls, config: Dict[str, Any]) -> "DimensionReducer":
-        return cls()
+        return cls(fit_once=config.get("fit_once", False))
 
 
 @register_configurable_element
