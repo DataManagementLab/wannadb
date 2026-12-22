@@ -274,5 +274,5 @@ class SignalsMeanDistance(BaseDistance):
     def to_config(self) -> dict[str, Any]:
         return {
             "identifier": self.identifier,
-            "signal_identifiers": self._signal_identifiers
+            "signal_identifiers": sorted(self._signal_identifiers)
         }

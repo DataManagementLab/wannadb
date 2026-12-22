@@ -11,13 +11,13 @@ Watch our [demo video](https://link.tuda.systems/aset-video) or [read our paper]
 Our tool is provided ready-to-use with a graphical user interface that allows to load own text collections and execute the table extraction on them.
 
 ![Screenshot of the WannaDB GUI: Main Window](doc/wannadb_main.png)
-*Main Window, specify the query or attributes list, check current table filling state and inspect the result table.*
+_Main Window, specify the query or attributes list, check current table filling state and inspect the result table._
 
 ![Screenshot of the WannaDB GUI: Matching process](doc/wannadb_matching.png)
-*Interactive matching, inspect the current list of feedback requests and confirm matches or request detailed inspection.*
+_Interactive matching, inspect the current list of feedback requests and confirm matches or request detailed inspection._
 
 ![Screenshot of the WannaDB GUI: Inspecting a single document to confirm or fix a match](doc/wannadb_inspection.png)
-*Inspect a single document, see the extractions in context and chose the correct one (including custom text spans)  or state that the document does not contain a relevant value.*
+_Inspect a single document, see the extractions in context and chose the correct one (including custom text spans) or state that the document does not contain a relevant value._
 
 ## Usage
 
@@ -58,6 +58,43 @@ https://pytorch.org/get-started/locally/
 ```
 pytest
 ```
+
+## Matching feedback history
+
+The desktop matcher saves each run as a separate session in `event_logs/`.
+Its UUID is stored as `matching_session_id` in the matching pipeline element's statistics.
+To enable the same history for a library caller, pass `event_logger=MatchingEventLogger()` to
+`RankingBasedMatcher`. The session includes the document base, its existing mappings, and matcher
+configuration as they stood before the first feedback.
+
+The Python API can inspect a session and rebuild its table. If the matching configuration uses
+models, initialize WannaDB's resource manager as usual. For a custom matcher configuration, pass
+the configured matcher as `matcher=...` to the replayer.
+
+```python
+from wannadb.matching.matching_replay import RankingBasedMatchingReplayer
+
+replayer = RankingBasedMatchingReplayer()
+events = replayer.history(session_id)
+result = replayer.replay(session_id)
+
+# Choose the ID of an is-match, no-match-in-document, or custom-match event.
+replayer.revert_event(session_id, event_id)
+result = replayer.replay(session_id)
+table = result.document_base.to_table_dict(kind="text")
+unresolved = result.unresolved_feedback
+```
+
+Replay starts from the saved snapshot and recomputes rankings, thresholds, and inferred cells.
+The replayer's `undo_additional_extraction` option controls what a custom-match undo keeps.
+
+- `True` removes the custom match and the nuggets it automatically extracted.
+  Confirmations whose targets disappear are listed in `unresolved_feedback`.
+- `False` (default) removes the custom match and keeps its automatically extracted nuggets available
+  for ranking and later confirmations. Those nuggets are scored using the remaining matching evidence.
+
+Both modes preserve later decisions whose targets still resolve. You can replay the same session
+with either setting.
 
 ## Citing WannaDB
 
@@ -131,25 +168,23 @@ series = {SIGMOD '22}
 
 WannaDB is dually licensed under both AGPLv3 for the free usage by end users or the embedding in Open Source projects, and a commercial license for the integration in industrial projects and closed-source tool chains. More details can be found in [our licence agreement](LICENSE.md).
 
-
 ## Availability of Code & Datasets
 
 We publish the source code four our system as discussed in the papers here. Additionally, we publish code to reproduce our experiments in a separate repository (coming soon).
 
 Unfortunately, we cannot publish the datasets online due to copyright issues. We will send them via email on request to everyone interested and hope they can be of benefit for other research, too.
 
-
 ## Implementation details
 
-The core of WannaDB (extraction and matching) was previously developed by us under the name [ASET (Ad-hoc Structured Exploration of Text Collections)](https://link.tuda.systems/aset). To better reflect the whole application cycle vision we present with this paper, we switchted the name to WannaDB. 
+The core of WannaDB (extraction and matching) was previously developed by us under the name [ASET (Ad-hoc Structured Exploration of Text Collections)](https://link.tuda.systems/aset). To better reflect the whole application cycle vision we present with this paper, we switchted the name to WannaDB.
 
 ### Repository structure
 
 This repository is structured as follows:
 
-* `wannadb`, `wannadb_parsql`, and `wannadb_ui` contain the implementation of ASET and the GUI.
-* `scripts` contains helpers, like a stand-alone preprocessing script.
-* `tests` contains pytest tests.
+- `wannadb`, `wannadb_parsql`, and `wannadb_ui` contain the implementation of ASET and the GUI.
+- `scripts` contains helpers, like a stand-alone preprocessing script.
+- `tests` contains pytest tests.
 
 ### Architecture: Core
 
@@ -157,9 +192,7 @@ The core implementation of WannaDB is in the `wannadb` package and implemented a
 
 **Data model**
 
-`data` contains WannaDB's data model. The entities are `InformationNugget`s, `Attribute`s, `Document`s, and the `DocumentBase`. 
-
-A nugget is an information piece obtained from a document. An attribute is a table column that gets
+`data` contains WannaDB's data model. The entities are `InformationNugget`s, `Attribute`s, `Document`s, and the `DocumentBase`.
 populated with information from the documents. A document is a textual document, and the document base is a collection of documents and provides facilities for `BSON` serialization, consistency checks, and data access.
 
 `InformationNugget`s, `Attribute`s, and `Document`s can have `BaseSignal`s, which provide a way to easily store additional information with them. Each signal is identified with a unique identifier and implements the serialization and deserialization. Furthermore, some signals may not be serialized. There are base implementations for different data types like floats or numpy arrays.

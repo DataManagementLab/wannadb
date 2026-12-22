@@ -1,7 +1,7 @@
 import functools
 import logging
 import time
-from typing import Any, Dict, List, Optional, Type, Union, Tuple
+from typing import Any, Collection, Dict, List, Optional, Type, Union, Tuple
 
 import bson
 
@@ -583,12 +583,16 @@ class DocumentBase:
         logger.info(f"Validated document base consistency in {tack - tick} seconds.")
         return True
 
-    def to_bson(self) -> bytes:
+    def to_bson(
+        self, save_attribute_mappings: bool = True, additional_signal_identifiers: Collection[str] = ()
+    ) -> bytes:
         """
         Serialize the document base to a BSON byte string.
 
         https://pymongo.readthedocs.io/en/stable/api/bson/index.html
 
+        :param save_attribute_mappings: whether to include existing attribute mappings in the BSON representation
+        :param additional_signal_identifiers: normally transient signals required to reconstruct a matching session
         :return: BSON byte representation of the document base
         """
         tick: float = time.time()
@@ -611,7 +615,7 @@ class DocumentBase:
 
             # serialize the signals
             for signal_identifier, signal in attribute.signals.items():
-                if signal.do_serialize:
+                if signal.do_serialize or signal_identifier in additional_signal_identifiers:
                     serializable_attribute["signals"][signal_identifier] = signal.to_serializable()
 
             serializable_base["attributes"].append(serializable_attribute)
@@ -627,22 +631,23 @@ class DocumentBase:
                 "signals": {}
             }
 
-            # serialize the attribute mappings
-            for name, nuggets in document.attribute_mappings.items():
-                nugget_ids: List[int] = []
-                for nugget in nuggets:
-                    for idx, doc_nugget in enumerate(document.nuggets):
-                        if nugget is doc_nugget:
-                            nugget_ids.append(idx)
-                            break
-                    else:
-                        assert False, "The document does not contain the nugget that is assigned to the attribute."
+            if save_attribute_mappings:
+                # serialize the attribute mappings
+                for name, nuggets in document.attribute_mappings.items():
+                    nugget_ids: List[int] = []
+                    for nugget in nuggets:
+                        for idx, doc_nugget in enumerate(document.nuggets):
+                            if nugget is doc_nugget:
+                                nugget_ids.append(idx)
+                                break
+                        else:
+                            assert False, "The document does not contain the nugget that is assigned to the attribute."
 
-                serializable_document["attribute_mappings"][name] = nugget_ids
+                    serializable_document["attribute_mappings"][name] = nugget_ids
 
             # serialize the signals
             for signal_identifier, signal in document.signals.items():
-                if signal.do_serialize:
+                if signal.do_serialize or signal_identifier in additional_signal_identifiers:
                     serializable_document["signals"][signal_identifier] = signal.to_serializable()
 
             for nugget in document.nuggets:
@@ -655,7 +660,7 @@ class DocumentBase:
 
                 # serialize the signals
                 for signal_identifier, signal in nugget.signals.items():
-                    if signal.do_serialize:
+                    if signal.do_serialize or signal_identifier in additional_signal_identifiers:
                         serializable_nugget["signals"][signal_identifier] = signal.to_serializable()
 
                 serializable_document["nuggets"].append(serializable_nugget)

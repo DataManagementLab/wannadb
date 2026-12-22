@@ -4,12 +4,32 @@ UI.
 These changes are computed after every feedback of the user.
 """
 
+from enum import Enum
 from typing import Optional, Union, List
 
-from PyQt6.QtGui import QColor
-
 from wannadb.data.data import InformationNugget
-from wannadb_ui.common import ThresholdPosition, AddedReason
+
+
+class ThresholdPosition(Enum):
+    ABOVE = 1
+    BELOW = 2
+
+
+class AddedReason(Enum):
+    """
+    Corresponds to the reason why the framework decided to newly add a nugget to the overview list.
+    """
+
+    MOST_UNCERTAIN = "The documents match belongs to the considered most uncertain matches."
+    INTERESTING_ADDITIONAL_EXTRACTION = "The document recently got interesting additional extraction to the list."
+    AT_THRESHOLD = "The distance of the guessed match is within the considered range around the threshold."
+
+    def __init__(self, corresponding_tooltip_text: str):
+        self._corresponding_tooltip_text = corresponding_tooltip_text
+
+    @property
+    def corresponding_tooltip_text(self):
+        return self._corresponding_tooltip_text
 
 
 class BestMatchUpdate:

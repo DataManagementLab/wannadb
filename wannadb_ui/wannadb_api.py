@@ -10,6 +10,7 @@ from bson import InvalidBSON
 
 from wannadb.configuration import Pipeline
 from wannadb.data.data import Attribute, Document, DocumentBase
+from wannadb.event_logger import MatchingEventLogger
 from wannadb.interaction import EmptyInteractionCallback, InteractionCallback
 from wannadb.matching.custom_match_extraction import FaissSentenceSimilarityExtractor
 from wannadb.matching.distance import SignalsMeanDistance
@@ -405,6 +406,7 @@ class WannaDBAPI(QObject):
                         ),
                         find_additional_nuggets=FaissSentenceSimilarityExtractor(num_similar_sentences=20, num_phrases_per_sentence=3),
                         store_best_guesses=True,
+                        event_logger=MatchingEventLogger(),
                     )
                 ]
             )
