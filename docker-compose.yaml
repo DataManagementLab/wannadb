@@ -1,0 +1,165 @@
+version: '3.6'
+services:
+    wannadb:
+        build:
+            context: .
+            dockerfile: Dockerfile
+            target: dev
+        command: ['flask', '--app', 'app', '--debug', 'run', '--host', '0.0.0.0', '--port', '8000']
+        restart: always
+        tty: true
+        ports:
+            - '8000:8000'
+        env_file:
+            - wannadb_web/.env/.dev
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            postgres:
+                condition: service_healthy
+            redis:
+                condition: service_healthy
+        volumes:
+            - ./:/home/wannadb
+        healthcheck:
+            test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=9).close()"]
+            interval: 30s
+            timeout: 10s
+            retries: 3
+            start_period: 60s
+        networks:
+            - mynetwork
+
+    migrate:
+        build:
+            context: .
+            dockerfile: Dockerfile
+            target: migrate
+        command: ["python", "-m", "wannadb_web.postgres.migrate"]
+        env_file:
+            - wannadb_web/.env/.dev
+        depends_on:
+            postgres:
+                condition: service_healthy
+        networks:
+            - mynetwork
+        volumes:
+            - ./:/home/wannadb:ro
+
+    worker:
+        restart: unless-stopped
+        build:
+            context: .
+            dockerfile: Dockerfile
+            target: worker
+        tty: true
+        command: ['python', '-m', 'celery', '-A', 'celery_app', 'worker', '-l', 'info', '--concurrency=${WANNADB_COMPUTE_CONCURRENCY:-2}', '--prefetch-multiplier=1', '-Q', 'celery']
+        environment:
+            WANNADB_TORCH_THREADS: "${WANNADB_COMPUTE_THREADS:-4}"
+            WANNADB_TORCH_INTEROP_THREADS: "1"
+            OMP_NUM_THREADS: "${WANNADB_COMPUTE_THREADS:-4}"
+            MKL_NUM_THREADS: "${WANNADB_COMPUTE_THREADS:-4}"
+            OPENBLAS_NUM_THREADS: "${WANNADB_COMPUTE_THREADS:-4}"
+            TOKENIZERS_PARALLELISM: "false"
+        env_file:
+            - wannadb_web/.env/.dev
+        volumes:
+            - ./:/home/wannadb
+        networks:
+            - mynetwork
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            wannadb:
+                condition: service_started
+            redis:
+                condition: service_healthy
+
+    feedback-worker:
+        restart: unless-stopped
+        build:
+            context: .
+            dockerfile: Dockerfile
+            target: worker
+        tty: true
+        command: ['python', '-m', 'celery', '-A', 'celery_app', 'worker', '-l', 'info', '--concurrency=1', '--prefetch-multiplier=1', '-Q', 'feedback']
+        environment:
+            WANNADB_TORCH_THREADS: "${WANNADB_FEEDBACK_THREADS:-2}"
+            WANNADB_TORCH_INTEROP_THREADS: "1"
+            OMP_NUM_THREADS: "${WANNADB_FEEDBACK_THREADS:-2}"
+            MKL_NUM_THREADS: "${WANNADB_FEEDBACK_THREADS:-2}"
+            OPENBLAS_NUM_THREADS: "${WANNADB_FEEDBACK_THREADS:-2}"
+            TOKENIZERS_PARALLELISM: "false"
+        env_file:
+            - wannadb_web/.env/.dev
+        volumes:
+            - ./:/home/wannadb
+        networks:
+            - mynetwork
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            wannadb:
+                condition: service_started
+            redis:
+                condition: service_healthy
+
+    flower:
+        restart: unless-stopped
+        build:
+            context: .
+            dockerfile: Dockerfile
+            target: flower
+        tty: true
+        command: ['celery', 'flower']
+        env_file:
+            - wannadb_web/.env/.dev
+        networks:
+            - mynetwork
+        ports:
+            - '127.0.0.1:5555:5555'
+        depends_on:
+            wannadb:
+                condition: service_started
+            redis:
+                condition: service_healthy
+
+    postgres:
+        restart: unless-stopped
+        image: postgres:16
+        container_name: postgres-container
+        environment:
+            POSTGRES_PASSWORD: 0
+            POSTGRES_DB: userManagement
+        networks:
+            - mynetwork
+        ports:
+            - '127.0.0.1:5432:5432'
+        volumes:
+            - pgdata:/var/lib/postgresql/data
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER:-postgres}" -d "$${POSTGRES_DB}"']
+            interval: 5s
+            timeout: 3s
+            retries: 12
+
+    redis:
+        restart: unless-stopped
+        image: redis:alpine
+        container_name: redis-container
+        healthcheck:
+            test: ['CMD-SHELL', 'redis-cli ping | grep -qx PONG']
+            interval: 5s
+            timeout: 3s
+            retries: 12
+        ports:
+            - '127.0.0.1:6379:6379'
+        networks:
+            - mynetwork
+
+networks:
+    mynetwork:
+        driver: bridge
+
+volumes:
+    pgdata:

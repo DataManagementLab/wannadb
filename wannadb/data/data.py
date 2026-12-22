@@ -179,6 +179,11 @@ class Attribute:
 
     def __eq__(self, other) -> bool:
         return isinstance(other, Attribute) and self._name == other._name and self._signals == other._signals
+    
+    def toJSON(self):
+        return {
+            "name": self._name
+        }
 
     @property
     def name(self) -> str:
@@ -518,33 +523,32 @@ class DocumentBase:
 
         # check that the document names are unique
         if not len([d.name for d in self._documents]) == len(set([d.name for d in self._documents])):
-            print("Document names are not unique.")
+            logger.warning("Document names are not unique.")
             return False
 
         # check that the attribute names are unique
         if not len([a.name for a in self._attributes]) == len(set([a.name for a in self._attributes])):
-            print("Attribute names are not unique.")
+            logger.warning("Attribute names are not unique.")
             return False
 
         # check that all nuggets in a document refer to that document
         for document in self._documents:
             for nugget in document.nuggets:
                 if nugget.document is not document:
-                    print(f"Nugget '{nugget}' does not refer to the document it is stored in.")
+                    logger.warning("A nugget references a different document.")
                     return False
 
         # check that the nuggets' span indices are valid
         for nugget in self.nuggets:
             if not 0 <= nugget.start_char < nugget.end_char <= len(nugget.document.text):
-                print(f"Nugget '{nugget}' has invalid span indices.")
+                logger.warning("A nugget has invalid span indices.")
                 return False
 
         # check that all attribute names in attribute mappings are part of the document base
         for document in self._documents:
             for attribute_name in document.attribute_mappings.keys():
                 if attribute_name not in [attribute.name for attribute in self._attributes]:
-                    logger.warning(f"Attribute '{attribute_name}' in document '{document.name}' is not part of the document base.")
-                    print(f"Attribute '{attribute_name}' in document '{document.name}' is not part of the document base.")
+                    logger.warning("A document mapping references an unknown attribute.")
                     return False
 
         # check that all nuggets referred to in attribute mappings are part of the document
@@ -555,28 +559,28 @@ class DocumentBase:
                         if nug is nugget:
                             break
                     else:
-                        print(f"Nugget '{nugget}' in document '{document.name}' is not part of the document.")
+                        logger.warning("A document mapping references a nugget outside the document.")
                         return False
 
         # check that all nugget signals are stored under their own signal identifier
         for nugget in self.nuggets:
             for signal_identifier, signal in nugget.signals.items():
                 if signal_identifier != signal.identifier:
-                    print(f"Signal '{signal}' in nugget '{nugget}' is not stored under its own signal identifier.")
+                    logger.warning("A nugget signal is stored under the wrong identifier.")
                     return False
 
         # check that all attribute signals are stored under their own signal identifier
         for attribute in self._attributes:
             for signal_identifier, signal in attribute.signals.items():
                 if signal_identifier != signal.identifier:
-                    print(f"Signal '{signal}' in attribute '{attribute}' is not stored under its own signal identifier.")
+                    logger.warning("An attribute signal is stored under the wrong identifier.")
                     return False
 
         # check that all document signals are stored under their own signal identifier
         for document in self._documents:
             for signal_identifier, signal in document.signals.items():
                 if signal_identifier != signal.identifier:
-                    print(f"Signal '{signal}' in document '{document}' is not stored under its own signal identifier.")
+                    logger.warning("A document signal is stored under the wrong identifier.")
                     return False
 
         tack: float = time.time()
@@ -663,6 +667,7 @@ class DocumentBase:
 
         logger.info("Convert to BSON bytes.")
         bson_bytes: bytes = bson.encode(serializable_base)
+        #bson_bytes: bytes = bson.tokenEncode(serializable_base)
 
         tack: float = time.time()
         logger.info(f"Serialized document base in {tack - tick} seconds.")
@@ -670,19 +675,21 @@ class DocumentBase:
         return bson_bytes
 
     @classmethod
-    def from_bson(cls, bson_bytes: bytes) -> "DocumentBase":
+    def from_bson(cls, bson_bytes: bytes, *, deduplicate_nuggets: bool = True) -> "DocumentBase":
         """
         Deserialize a document base from a BSON byte string.
 
         https://pymongo.readthedocs.io/en/stable/api/bson/index.html
 
         :param bson_bytes: BSON byte representation of the document base
+        :param deduplicate_nuggets: whether to merge equivalent candidates while loading
         :return: document base created from the BSON byte string
         """
         tick: float = time.time()
 
         logger.info("Convert from BSON bytes.")
         serialized_base: Dict[str, Any] = bson.decode(bson_bytes)
+        #serialized_base: Dict[str, Any] = bson.tokenDecode(bson_bytes)
 
         # deserialize the document base
         document_base: "DocumentBase" = cls([], [])
@@ -719,7 +726,8 @@ class DocumentBase:
                     signal: BaseSignal = BaseSignal.from_serializable(serialized_signal, signal_identifier)
                     nugget.signals[signal_identifier] = signal
 
-                possible_duplicate, idx = get_possible_duplicate(nugget, document.nuggets)
+                possible_duplicate, idx = (get_possible_duplicate(nugget, document.nuggets)
+                                           if deduplicate_nuggets else (None, None))
                 if possible_duplicate is None:
                     old_to_new_index[old_index] = len(document.nuggets)
                     document.nuggets.append(nugget)
